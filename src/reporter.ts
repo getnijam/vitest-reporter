@@ -304,7 +304,8 @@ export default class NijamReporter {
 
   /** Read + upload each unique test file's source (≤4 concurrent; soft-fail). */
   private async uploadSources(): Promise<void> {
-    if (!this.runId) return;
+    // Past the monthly test limit nothing is uploaded, so don't read the files either.
+    if (!this.runId || this.client.limitReached) return;
     const MAX_BYTES = 256 * 1024;
     const entries = [...this.sourceFiles.entries()];
     let next = 0;

@@ -1,3 +1,4 @@
+import { limitNotice } from './limit.js';
 import { log } from './log.js';
 import type {
   CreateRunPayload,
@@ -24,6 +25,9 @@ function describeFetchError(err: unknown): string {
 export class NijamClient {
   private readonly baseUrl: string;
   private readonly apiKey: string;
+  // Set by the first HTTP 402 (monthly test limit reached). From then on the only
+  // request still sent is the one that finalizes the run, so it is not left open.
+  private limitHit = false;
 
   constructor(apiKey: string, apiUrl?: string) {
     this.apiKey = apiKey;
@@ -34,6 +38,11 @@ export class NijamClient {
     this.baseUrl = (apiUrl?.trim() || DEFAULT_API_URL).replace(/\/+$/, '');
   }
 
+  /** True once the API has answered 402: results are no longer being sent. */
+  get limitReached(): boolean {
+    return this.limitHit;
+  }
+
   private headers(extra?: Record<string, string>): Record<string, string> {
     return {
       Authorization: `Bearer ${this.apiKey}`,
@@ -42,12 +51,18 @@ export class NijamClient {
     };
   }
 
-  /** Run a request under a 30s abort timeout. Returns the Response or null on failure. */
+  /**
+   * Run a request under a 30s abort timeout. Returns the Response or null on failure.
+   * Once the monthly test limit is reached nothing is sent (null, no request, no log)
+   * unless the caller passes `afterLimit: true`.
+   */
   private async send(
     method: string,
     path: string,
     init: RequestInit,
+    { afterLimit = false }: { afterLimit?: boolean } = {},
   ): Promise<Response | null> {
+    if (this.limitHit && !afterLimit) return null;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
     try {
@@ -58,8 +73,7 @@ export class NijamClient {
       });
       if (!res.ok) {
         if (res.status === 402) {
-          // Plan limit reached (Free tier). Stop reporting for now, never break CI.
-          log.warn(`${method} ${path} → 402: plan limit reached; upgrade at nijam.dev to keep reporting`);
+          await this.reportLimit(res);
         } else {
           log.warn(`${method} ${path} → ${res.status}`);
         }
@@ -75,6 +89,19 @@ export class NijamClient {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /**
+   * HTTP 402: the organization's monthly test limit is reached. Say so once per run,
+   * then stop sending results. The test run itself is never affected.
+   */
+  private async reportLimit(res: Response): Promise<void> {
+    // Batches can be in flight together, so flip the flag before the first await:
+    // only the first 402 logs.
+    if (this.limitHit) return;
+    this.limitHit = true;
+    const body = await res.text().catch(() => '');
+    for (const line of limitNotice(body, this.baseUrl)) log.warn(line);
   }
 
   /** Open a run. Returns the run id + dashboard URL, or null if the call failed. */
@@ -137,11 +164,16 @@ export class NijamClient {
     });
   }
 
-  /** Finalize a run with its summary + status. */
+  /**
+   * Finalize a run with its summary + status. Sent even after the monthly test limit
+   * is reached, otherwise the run would stay open on the server.
+   */
   async finalizeRun(runId: string, payload: FinalizeRunPayload): Promise<void> {
-    await this.send('PATCH', `/v1/runs/${runId}`, {
-      headers: this.headers(),
-      body: JSON.stringify(payload),
-    });
+    await this.send(
+      'PATCH',
+      `/v1/runs/${runId}`,
+      { headers: this.headers(), body: JSON.stringify(payload) },
+      { afterLimit: true },
+    );
   }
 }

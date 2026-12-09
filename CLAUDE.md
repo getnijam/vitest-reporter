@@ -22,7 +22,8 @@ error log (`result.errors`), failing line (`task.location.line`, only when the u
 - TypeScript, strict, `noUncheckedIndexedAccess`.
 - **Zero runtime dependencies.** Peer dep: `vitest` (>=1.0). HTTP: native `fetch` only.
 - Build: `tsup` → dual ESM/CJS + `.d.ts` (`target: node18`).
-- Manual testing only, no automated suite in v0.1.
+- Tests: `npm test` (`vitest run`, `test/`) covers the client and the limit notice. Everything else is tested by hand against a sample suite.
+- **Monthly limit (HTTP 402)**: the API answers 402 `USAGE_LIMIT_REACHED` when the organization has used up `MAX_TESTS_PER_MONTH`. The client prints the notice from `src/limit.ts` once (count, reset date, and on nijam.dev only a pointer to self-hosting), then sends nothing more for the run except the request that finalizes it. The test run and its exit code are never affected. There are no plans and nothing to upgrade to: never word it that way.
 
 ## Layout
 ```
@@ -33,6 +34,7 @@ src/
   buffer.ts     # ExecutionBuffer, batch + flush; identical to pw-reporter
   types.ts      # NijamReporterOptions + payload shapes (no ArtifactKind)
   log.ts        # [nijam]-prefixed warn/info; identical to pw-reporter
+  limit.ts      # the notice for HTTP 402 (monthly test limit reached); identical to pw-reporter
   index.ts      # public entry, re-exports the reporter + types
   cli.ts        # `nijam-vitest` bin: fetch-failed (re-run only failures)
 ```
